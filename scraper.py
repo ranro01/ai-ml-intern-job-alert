@@ -465,18 +465,61 @@ def send_email_digest(jobs: list[dict[str, str]]) -> None:
             "Set them in GitHub Actions Secrets or your local shell."
         )
 
+    if "@" not in email_user:
+        raise RuntimeError(
+            "EMAIL_USER must be a full Gmail address (e.g., sender@gmail.com)."
+        )
+
+    # Google displays 16-char App Passwords with spaces; strip spaces if it is a 16-char code.
+    compact_pass = "".join(email_pass.split())
+    if len(compact_pass) == 16:
+        email_pass = compact_pass
+
     recipients = [addr.strip() for addr in email_to.split(",") if addr.strip()]
     msg = MIMEMultipart("alternative")
     msg["Subject"] = f"[AI/ML Job Alert] {len(jobs)} New Intern / Fresher Opening(s)"
     msg["From"] = email_user
     msg["To"] = ", ".join(recipients)
     msg.attach(MIMEText(build_email_html(jobs), "html", "utf-8"))
+    raw_message = msg.as_string()
 
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as server:
-        server.login(email_user, email_pass)
-        server.sendmail(email_user, recipients, msg.as_string())
+    last_exc: Exception | None = None
+    for mode in ("starttls_587", "ssl_465"):
+        try:
+            if mode == "starttls_587":
+                with smtplib.SMTP("smtp.gmail.com", 587, timeout=30) as server:
+                    server.ehlo()
+                    server.starttls()
+                    server.ehlo()
+                    server.login(email_user, email_pass)
+                    server.sendmail(email_user, recipients, raw_message)
+            else:
+                with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as server:
+                    server.ehlo()
+                    server.login(email_user, email_pass)
+                    server.sendmail(email_user, recipients, raw_message)
+            logger.info(
+                "Sent email digest with %d new job(s) via %s.",
+                len(jobs),
+                mode,
+            )
+            return
+        except smtplib.SMTPAuthenticationError as exc:
+            raise RuntimeError(
+                "Gmail SMTP authentication failed. Check GitHub Secrets: "
+                "EMAIL_USER must be your full Gmail address, and EMAIL_PASS must be a "
+                "16-character Gmail App Password (requires 2-Step Verification enabled; "
+                "your regular Gmail password will not work)."
+            ) from exc
+        except (smtplib.SMTPException, OSError) as exc:
+            logger.warning("Gmail SMTP attempt (%s) failed: %s", mode, exc)
+            last_exc = exc
 
-    logger.info("Sent email digest with %d new job(s) to %s.", len(jobs), ", ".join(recipients))
+    raise RuntimeError(
+        "Could not connect/authenticate to Gmail SMTP on port 587 or 465. "
+        "Verify EMAIL_USER is a valid Gmail address, EMAIL_PASS is a 16-char Gmail App Password, "
+        "and check the sender Gmail account for any blocked sign-in security alert."
+    ) from last_exc
 
 
 def main() -> None:
